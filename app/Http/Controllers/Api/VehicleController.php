@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AppSetting;
 use App\Models\Vehicle;
+use App\Models\VehicleCategory;
 use App\Models\VehicleMileageHistory;
 use Carbon\CarbonInterface;
 use Illuminate\Http\JsonResponse;
@@ -204,39 +205,97 @@ class VehicleController extends Controller
     {
         $vehicleId = $vehicle?->id;
 
-        return $request->validate([
+        $validated = $request->validate([
             'registration_number' => ['required', 'string', 'max:50', Rule::unique('vehicles', 'registration_number')->ignore($vehicleId)],
             'brand' => ['required', 'string', 'max:255'],
-            'model' => ['required', 'string', 'max:255'],
-            'year' => ['required', 'integer', 'min:1950', 'max:2100'],
-            'vehicle_category_id' => ['required', 'integer', 'exists:vehicle_categories,id'],
-            'color' => ['required', 'string', 'max:100'],
-            'seats' => ['required', 'integer', 'min:1', 'max:80'],
-            'fuel_type' => ['required', 'string', 'max:50'],
-            'transmission' => ['required', 'string', 'max:50'],
-            'current_mileage' => ['required', 'integer', 'min:0'],
+            'model' => ['nullable', 'string', 'max:255'],
+            'year' => ['nullable', 'integer', 'min:1950', 'max:2100'],
+            'vehicle_category_id' => ['nullable', 'integer', 'exists:vehicle_categories,id'],
+            'color' => ['nullable', 'string', 'max:100'],
+            'seats' => ['nullable', 'integer', 'min:1', 'max:80'],
+            'fuel_type' => ['nullable', 'string', 'max:50'],
+            'transmission' => ['nullable', 'string', 'max:50'],
+            'current_mileage' => ['nullable', 'integer', 'min:0'],
             'oil_change_interval_km' => ['nullable', 'integer', 'min:1000'],
             'last_oil_change_km' => ['nullable', 'integer', 'min:0'],
             'last_oil_change_at' => ['nullable', 'date'],
             'daily_rental_price' => ['required', 'numeric', 'min:0'],
-            'deposit_amount' => ['required', 'numeric', 'min:0'],
-            'status' => ['required', 'string', 'max:50'],
+            'deposit_amount' => ['nullable', 'numeric', 'min:0'],
+            'status' => ['nullable', 'string', 'max:50'],
             'is_subcontracted' => ['nullable', 'boolean'],
-            'subcontract_start_date' => ['nullable', 'required_if:is_subcontracted,1,true', 'date'],
-            'subcontract_end_date' => ['nullable', 'required_if:is_subcontracted,1,true', 'date', 'after_or_equal:subcontract_start_date'],
-            'subcontract_daily_cost' => ['nullable', 'required_if:is_subcontracted,1,true', 'numeric', 'min:0'],
+            'subcontract_start_date' => ['nullable', 'date'],
+            'subcontract_end_date' => ['nullable', 'date', 'after_or_equal:subcontract_start_date'],
+            'subcontract_daily_cost' => ['nullable', 'numeric', 'min:0'],
             'vehicle_photos' => ['nullable', 'array'],
             'vehicle_photos.*' => ['file', 'mimes:jpg,jpeg,png,webp', 'max:4096'],
-            'chassis_number' => ['required', 'string', 'max:100', Rule::unique('vehicles', 'chassis_number')->ignore($vehicleId)],
-            'insurance_expires_at' => ['required', 'date'],
-            'technical_inspection_expires_at' => ['required', 'date'],
-            'tax_vignette_expires_at' => ['required', 'date'],
+            'chassis_number' => ['nullable', 'string', 'max:100', Rule::unique('vehicles', 'chassis_number')->ignore($vehicleId)],
+            'insurance_expires_at' => ['nullable', 'date'],
+            'technical_inspection_expires_at' => ['nullable', 'date'],
+            'tax_vignette_expires_at' => ['nullable', 'date'],
             'registration_card_document' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
             'insurance_document' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
             'remove_photos' => ['nullable', 'boolean'],
             'remove_registration_card_document' => ['nullable', 'boolean'],
             'remove_insurance_document' => ['nullable', 'boolean'],
         ]);
+
+        return $this->withVehicleDefaults($validated, $vehicle);
+    }
+
+    private function withVehicleDefaults(array $validated, ?Vehicle $vehicle = null): array
+    {
+        $provided = $validated;
+        $registrationNumber = $validated['registration_number'] ?? $vehicle?->registration_number ?? '';
+        $defaultDocumentDate = now()->addYear()->toDateString();
+
+        $validated['model'] ??= 'Non renseigne';
+        $validated['year'] ??= now()->year;
+        $validated['vehicle_category_id'] ??= $vehicle?->vehicle_category_id ?? $this->defaultVehicleCategoryId();
+        $validated['color'] ??= 'Non renseignee';
+        $validated['seats'] ??= 5;
+        $validated['fuel_type'] ??= 'Essence';
+        $validated['transmission'] ??= 'Manuelle';
+        $validated['current_mileage'] ??= 0;
+        $validated['oil_change_interval_km'] ??= 10000;
+        $validated['deposit_amount'] ??= 0;
+        $validated['status'] ??= 'available';
+        $validated['chassis_number'] ??= $vehicle?->chassis_number ?? $this->defaultChassisNumber($registrationNumber);
+        $validated['insurance_expires_at'] ??= $vehicle?->insurance_expires_at?->toDateString() ?? $defaultDocumentDate;
+        $validated['technical_inspection_expires_at'] ??= $vehicle?->technical_inspection_expires_at?->toDateString() ?? $defaultDocumentDate;
+        $validated['tax_vignette_expires_at'] ??= $vehicle?->tax_vignette_expires_at?->toDateString() ?? $defaultDocumentDate;
+        $validated['missing_info'] = $this->missingInfo($provided, $vehicle);
+
+        return $validated;
+    }
+
+    private function missingInfo(array $validated, ?Vehicle $vehicle = null): array
+    {
+        $current = $vehicle?->missing_info ?? [];
+        $has = fn (string $key): bool => array_key_exists($key, $validated) && $validated[$key] !== null && $validated[$key] !== '';
+
+        return [
+            'oil_change' => ! ($has('last_oil_change_km') || $has('last_oil_change_at')) && ($current['oil_change'] ?? true),
+            'insurance_expires_at' => ! $has('insurance_expires_at') && ($current['insurance_expires_at'] ?? true),
+            'technical_inspection_expires_at' => ! $has('technical_inspection_expires_at') && ($current['technical_inspection_expires_at'] ?? true),
+            'tax_vignette_expires_at' => ! $has('tax_vignette_expires_at') && ($current['tax_vignette_expires_at'] ?? true),
+        ];
+    }
+
+    private function defaultChassisNumber(string $registrationNumber): string
+    {
+        $normalized = preg_replace('/[^A-Za-z0-9-]/', '-', $registrationNumber) ?: uniqid();
+
+        return substr("AUTO-{$normalized}", 0, 100);
+    }
+
+    private function defaultVehicleCategoryId(): int
+    {
+        return (int) VehicleCategory::query()
+            ->firstOrCreate(
+                ['name' => 'Non classe'],
+                ['description' => 'Categorie par defaut', 'is_active' => true],
+            )
+            ->id;
     }
 
     private function storeUploads(Request $request, array &$validated, ?Vehicle $vehicle = null): void
@@ -336,6 +395,13 @@ class VehicleController extends Controller
         $kmRemaining = null;
         $status = 'unknown';
 
+        $missingInfo = $vehicle->missing_info ?? [];
+
+        if (! empty($missingInfo['oil_change']) || ($lastKm === null && $vehicle->last_oil_change_at === null)) {
+            $missingInfo['oil_change'] = true;
+            $interval = 0;
+        }
+
         if ($interval > 0) {
             $baseline = $lastKm ?? 0;
             $nextOilChangeKm = $baseline + $interval;
@@ -364,6 +430,7 @@ class VehicleController extends Controller
             'insurance_document_url' => $vehicle->insurance_document_path
                 ? Storage::disk('public')->url($vehicle->insurance_document_path)
                 : null,
+            'missing_info' => $missingInfo,
             'oil_change_status' => [
                 'next_oil_change_km' => $nextOilChangeKm,
                 'km_remaining' => $kmRemaining,
@@ -379,6 +446,8 @@ class VehicleController extends Controller
      */
     private function documentAlerts(Vehicle $vehicle, array $settings): array
     {
+        $missingInfo = $vehicle->missing_info ?? [];
+
         $documents = [
             ['key' => 'insurance', 'label' => 'Assurance', 'date' => $vehicle->insurance_expires_at, 'threshold' => (int) $settings['insurance_alert_days']],
             ['key' => 'technical_inspection', 'label' => 'Visite technique', 'date' => $vehicle->technical_inspection_expires_at, 'threshold' => (int) $settings['technical_inspection_alert_days']],
@@ -386,7 +455,25 @@ class VehicleController extends Controller
         ];
 
         return collect($documents)
-            ->map(function (array $doc): array {
+            ->map(function (array $doc) use ($missingInfo): array {
+                $missingKey = match ($doc['key']) {
+                    'insurance' => 'insurance_expires_at',
+                    'technical_inspection' => 'technical_inspection_expires_at',
+                    'tax_vignette' => 'tax_vignette_expires_at',
+                    default => $doc['key'],
+                };
+
+                if (! empty($missingInfo[$missingKey])) {
+                    return [
+                        'key' => $doc['key'],
+                        'label' => $doc['label'],
+                        'expires_at' => null,
+                        'days_remaining' => null,
+                        'alert_days' => (int) $doc['threshold'],
+                        'status' => 'unknown',
+                    ];
+                }
+
                 $date = $doc['date'];
                 $thresholdDays = max(1, (int) $doc['threshold']);
                 $daysRemaining = $date instanceof CarbonInterface

@@ -55,6 +55,9 @@ class OilChangeController extends Controller
                 $vehicle->last_oil_change_km = $validated['mileage_km'];
                 $vehicle->last_oil_change_at = $validated['performed_at'];
                 $vehicle->current_mileage = $newMileage;
+                $missingInfo = $vehicle->missing_info ?? [];
+                $missingInfo['oil_change'] = false;
+                $vehicle->missing_info = $missingInfo;
                 $vehicle->save();
 
                 VehicleMileageHistory::create([
@@ -114,10 +117,16 @@ class OilChangeController extends Controller
                 $interval = (int) ($v->oil_change_interval_km ?: 0);
                 $lastKm = $v->last_oil_change_km !== null ? (int) $v->last_oil_change_km : null;
                 $currentKm = (int) $v->current_mileage;
+                $missingInfo = $v->missing_info ?? [];
 
                 $nextKm = null;
                 $kmRemaining = null;
                 $status = 'unknown';
+
+                if (! empty($missingInfo['oil_change']) || ($lastKm === null && $v->last_oil_change_at === null)) {
+                    $missingInfo['oil_change'] = true;
+                    $interval = 0;
+                }
 
                 if ($interval > 0) {
                     $baseline = $lastKm ?? 0;
@@ -147,6 +156,7 @@ class OilChangeController extends Controller
                     'next_oil_change_km'     => $nextKm,
                     'km_remaining'           => $kmRemaining,
                     'status'                 => $status,
+                    'missing_info'           => $missingInfo,
                 ];
             });
 

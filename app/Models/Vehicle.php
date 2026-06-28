@@ -39,6 +39,7 @@ class Vehicle extends Model
         'tax_vignette_expires_at',
         'registration_card_document_path',
         'insurance_document_path',
+        'missing_info',
     ];
 
     protected function casts(): array
@@ -60,6 +61,7 @@ class Vehicle extends Model
             'insurance_expires_at' => 'date',
             'technical_inspection_expires_at' => 'date',
             'tax_vignette_expires_at' => 'date',
+            'missing_info' => 'array',
         ];
     }
 
