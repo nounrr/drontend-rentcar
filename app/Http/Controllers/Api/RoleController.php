@@ -10,12 +10,18 @@ use Spatie\Permission\Models\Role;
 
 class RoleController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $roles = Role::query()
+        $query = Role::query()
             ->with('permissions')
-            ->orderBy('name')
-            ->get();
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+
+        if ($this->wantsPagination($request)) {
+            return response()->json($this->paginated($request, $query, fn (Role $role) => $role));
+        }
+
+        $roles = $query->get();
 
         return response()->json($roles);
     }

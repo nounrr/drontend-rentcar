@@ -4,7 +4,7 @@ $host = '127.0.0.1';
 $port = '3307';
 $username = 'root';
 $password = 'rootroot@';
-$database = 'styloTanger';
+$database = 'smartlocation';
 
 $pdo = new PDO("mysql:host={$host};port={$port}", $username, $password, [
     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,

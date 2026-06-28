@@ -16,17 +16,22 @@ class Customer extends Authenticatable
      * @var list<string>
      */
     protected $fillable = [
-        'customer_code',
-        'first_name',
-        'last_name',
-        'email',
+        'full_name',
         'phone',
-        'password',
-        'school_name',
-        'class_name',
-        'city',
+        'email',
         'address',
-        'registered_at',
+        'city',
+        'nationality',
+        'cin',
+        'passport',
+        'driving_license_number',
+        'driving_license_issued_at',
+        'driving_license_expires_at',
+        'driving_license_scan_path',
+        'driving_license_back_scan_path',
+        'identity_document_scan_path',
+        'identity_document_back_scan_path',
+        'password',
         'is_active',
     ];
 
@@ -44,7 +49,8 @@ class Customer extends Authenticatable
     protected function casts(): array
     {
         return [
-            'registered_at' => 'date',
+            'driving_license_issued_at' => 'date',
+            'driving_license_expires_at' => 'date',
             'is_active' => 'boolean',
             'password' => 'hashed',
         ];

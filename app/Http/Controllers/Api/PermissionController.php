@@ -10,11 +10,17 @@ use Spatie\Permission\Models\Permission;
 
 class PermissionController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $permissions = Permission::query()
-            ->orderBy('name')
-            ->get();
+        $query = Permission::query()
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+
+        if ($this->wantsPagination($request)) {
+            return response()->json($this->paginated($request, $query, fn (Permission $permission) => $permission));
+        }
+
+        $permissions = $query->get();
 
         return response()->json($permissions);
     }

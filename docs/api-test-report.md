@@ -91,8 +91,8 @@ La cause n'etait pas l'API elle-meme, mais un changement de configuration dans `
 - `DB_CONNECTION=mysql`
 - `DB_HOST=127.0.0.1`
 - `DB_PORT=3307`
-- `DB_DATABASE=styloTanger`
+- `DB_DATABASE=smartlocation`
 
-La base MySQL configuree n'existait pas encore a ce moment-la, ce qui produisait l'erreur `Unknown database 'stylotanger'`.
+La base MySQL configuree n'existait pas encore a ce moment-la, ce qui produisait l'erreur `Unknown database 'smartlocation'`.
 
 Apres creation de la base et reexecution de `php artisan migrate:fresh`, le retest complet a de nouveau reussi avec succes sur l'ensemble des routes verifiees.

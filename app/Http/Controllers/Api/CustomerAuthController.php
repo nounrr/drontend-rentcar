@@ -9,28 +9,57 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class CustomerAuthController extends Controller
 {
-    private const MOROCCAN_PHONE_REGEX = '/^(?:(?:\\+212|0)(?:[\\s-])?[5-7](?:[\\s-]?\\d){8})$/';
+    private const PHONE_REGEX = '/^[+0-9\\s-]{8,20}$/';
 
     public function register(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'customer_code' => ['required', 'string', 'max:255', 'unique:customers,customer_code'],
-            'first_name' => ['required', 'string', 'max:255'],
-            'last_name' => ['required', 'string', 'max:255'],
+            'full_name' => ['required', 'string', 'max:255'],
+            'phone' => ['required', 'regex:'.self::PHONE_REGEX],
             'email' => ['required', 'string', 'email', 'max:255', 'unique:customers,email'],
+            'address' => ['required', 'string'],
+            'city' => ['required', 'string', 'max:255'],
+            'nationality' => ['required', 'string', 'max:255'],
+            'cin' => [
+                Rule::requiredIf(fn (): bool => $this->isMoroccanNationality($request->string('nationality')->toString())),
+                'nullable',
+                'string',
+                'max:20',
+                'unique:customers,cin',
+            ],
+            'passport' => [
+                Rule::requiredIf(fn (): bool => ! $this->isMoroccanNationality($request->string('nationality')->toString())),
+                'nullable',
+                'string',
+                'max:50',
+                'unique:customers,passport',
+            ],
+            'driving_license_number' => ['required', 'string', 'max:50', 'unique:customers,driving_license_number'],
+            'driving_license_issued_at' => ['required', 'date'],
+            'driving_license_expires_at' => ['required', 'date', 'after:driving_license_issued_at'],
+            'driving_license_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
+            'identity_document_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
-            'phone' => ['nullable', 'regex:'.self::MOROCCAN_PHONE_REGEX],
-            'school_name' => ['nullable', 'string', 'max:255'],
-            'class_name' => ['nullable', 'string', 'max:255'],
-            'city' => ['nullable', 'string', 'max:255'],
-            'address' => ['nullable', 'string'],
-            'registered_at' => ['nullable', 'date'],
         ]);
+
+        if ($request->hasFile('driving_license_scan')) {
+            $validated['driving_license_scan_path'] = $request
+                ->file('driving_license_scan')
+                ?->store('customer-documents/driving-licenses', 'public');
+        }
+
+        if ($request->hasFile('identity_document_scan')) {
+            $validated['identity_document_scan_path'] = $request
+                ->file('identity_document_scan')
+                ?->store('customer-documents/identity-documents', 'public');
+        }
+
+        unset($validated['driving_license_scan'], $validated['identity_document_scan']);
 
         $customer = Customer::create($validated);
 
@@ -144,5 +173,16 @@ class CustomerAuthController extends Controller
         return response()->json([
             'message' => 'Customer logged out successfully.',
         ]);
+    }
+
+    private function isMoroccanNationality(string $nationality): bool
+    {
+        return in_array(strtolower(trim($nationality)), [
+            'maroc',
+            'marocain',
+            'marocaine',
+            'moroccan',
+            'morocco',
+        ], true);
     }
 }

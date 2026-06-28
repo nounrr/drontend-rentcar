@@ -22,6 +22,7 @@ class UserAuthController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
+            'username' => ['required', 'string', 'max:255', 'alpha_dash', 'unique:users,username'],
             'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
             'phone' => ['nullable', 'regex:'.self::MOROCCAN_PHONE_REGEX],
@@ -37,22 +38,22 @@ class UserAuthController extends Controller
             'message' => 'User registered successfully.',
             'token' => $token,
             'token_type' => 'Bearer',
-            'user' => $user,
+            'user' => $this->authenticatedUser($user),
         ], 201);
     }
 
     public function login(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'email' => ['required', 'string', 'email'],
+            'username' => ['required', 'string'],
             'password' => ['required', 'string'],
         ]);
 
-        $user = User::where('email', $validated['email'])->first();
+        $user = User::where('username', $validated['username'])->first();
 
         if (! $user || ! Hash::check($validated['password'], $user->password)) {
             throw ValidationException::withMessages([
-                'email' => ['Invalid credentials.'],
+                'username' => ['Invalid credentials.'],
             ]);
         }
 
@@ -62,7 +63,7 @@ class UserAuthController extends Controller
             'message' => 'User logged in successfully.',
             'token' => $token,
             'token_type' => 'Bearer',
-            'user' => $user,
+            'user' => $this->authenticatedUser($user),
         ]);
     }
 
@@ -126,7 +127,61 @@ class UserAuthController extends Controller
             ], 403);
         }
 
-        return response()->json($request->user());
+        return response()->json($this->authenticatedUser($request->user()));
+    }
+
+    public function updateProfile(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return response()->json([
+                'message' => 'Unauthorized token for users endpoint.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email,'.$user->id],
+            'phone' => ['nullable', 'regex:'.self::MOROCCAN_PHONE_REGEX],
+            'cin' => ['nullable', 'regex:'.self::MOROCCAN_CIN_REGEX, 'max:20', 'unique:users,cin,'.$user->id],
+            'job_title' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $user->fill($validated)->save();
+
+        return response()->json([
+            'message' => 'Profile updated successfully.',
+            'user' => $this->authenticatedUser($user->fresh()),
+        ]);
+    }
+
+    public function updatePassword(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return response()->json([
+                'message' => 'Unauthorized token for users endpoint.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => ['The current password is incorrect.'],
+            ]);
+        }
+
+        $user->forceFill(['password' => $validated['password']])->save();
+
+        return response()->json([
+            'message' => 'Password updated successfully.',
+        ]);
     }
 
     public function logout(Request $request): JsonResponse
@@ -142,5 +197,13 @@ class UserAuthController extends Controller
         return response()->json([
             'message' => 'User logged out successfully.',
         ]);
+    }
+
+    private function authenticatedUser(User $user): User
+    {
+        $user->load('roles');
+        $user->setRelation('permissions', $user->getAllPermissions()->values());
+
+        return $user;
     }
 }

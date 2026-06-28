@@ -67,7 +67,7 @@ $customerPassword = 'Password123!'
 $adminCin = "AB$($timestamp.Substring($timestamp.Length - 6))"
 $staffCin = "CD$($timestamp.Substring($timestamp.Length - 6))"
 $results = @()
-$logPath = 'c:\Users\med\Desktop\stylotanger\backend\storage\logs\laravel.log'
+$logPath = 'c:\Users\med\Desktop\smartlocation\backend\storage\logs\laravel.log'
 
 if (Test-Path $logPath) {
     Clear-Content $logPath

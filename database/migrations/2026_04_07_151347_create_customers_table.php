@@ -13,17 +13,20 @@ return new class extends Migration
     {
         Schema::create('customers', function (Blueprint $table) {
             $table->id();
-            $table->string('customer_code')->unique();
-            $table->string('first_name');
-            $table->string('last_name');
+            $table->string('full_name');
+            $table->string('phone', 20);
             $table->string('email')->unique();
-            $table->string('phone', 20)->nullable();
+            $table->text('address');
+            $table->string('city');
+            $table->string('nationality');
+            $table->string('cin', 20)->nullable()->unique();
+            $table->string('passport', 50)->nullable()->unique();
+            $table->string('driving_license_number', 50)->unique();
+            $table->date('driving_license_issued_at');
+            $table->date('driving_license_expires_at');
+            $table->string('driving_license_scan_path')->nullable();
+            $table->string('identity_document_scan_path')->nullable();
             $table->string('password');
-            $table->string('school_name')->nullable();
-            $table->string('class_name')->nullable();
-            $table->string('city')->nullable();
-            $table->text('address')->nullable();
-            $table->date('registered_at')->nullable();
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
