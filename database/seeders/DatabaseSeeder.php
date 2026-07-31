@@ -19,7 +19,9 @@ class DatabaseSeeder extends Seeder
             UserSeeder::class,
             LightDemoSeeder::class,
             ContractTemplateSeeder::class,
+            KaygomrcarContractTemplateSeeder::class,
             InvoiceTemplateSeeder::class,
+            KaygomrcarInvoiceTemplateSeeder::class,
         ]);
     }
 }

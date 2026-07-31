@@ -10,6 +10,7 @@ class Reservation extends Model
 {
     protected $fillable = [
         'client_id',
+        'second_driver_id',
         'vehicle_id',
         'start_date',
         'end_date',
@@ -51,6 +52,11 @@ class Reservation extends Model
     public function client(): BelongsTo
     {
         return $this->belongsTo(Customer::class, 'client_id');
+    }
+
+    public function secondDriver(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class, 'second_driver_id');
     }
 
     public function vehicle(): BelongsTo

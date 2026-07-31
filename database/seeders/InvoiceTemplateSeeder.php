@@ -15,7 +15,7 @@ class InvoiceTemplateSeeder extends Seeder
         ];
 
         foreach ($templates as $tpl) {
-            DocumentTemplate::firstOrCreate(['name' => $tpl['name'], 'type' => $tpl['type']], $tpl);
+            DocumentTemplate::updateOrCreate(['name' => $tpl['name'], 'type' => $tpl['type']], $tpl);
         }
     }
 
@@ -46,13 +46,14 @@ class InvoiceTemplateSeeder extends Seeder
                             [
                                 'type'  => 'info-grid',
                                 'props' => [
-                                    'title'   => 'RentFlow Car Rental',
+                                    'title'   => 'KAYGOMRCAR',
                                     'columns' => 1,
                                     'fields'  => [
-                                        ['label' => 'Adresse', 'value' => 'Casablanca, Maroc'],
-                                        ['label' => 'Téléphone', 'value' => '+212 6 00 00 00 00'],
-                                        ['label' => 'Email', 'value' => 'contact@rentflow.ma'],
-                                        ['label' => 'ICE / RC', 'value' => '—'],
+                                        ['label' => 'Adresse', 'value' => 'DHAR LHMAM RUE 3 N 43, Tanger'],
+                                        ['label' => 'Téléphone', 'value' => '+212 660-180432'],
+                                        ['label' => 'Téléphone fixe', 'value' => '05 39 36 89 10'],
+                                        ['label' => 'ICE', 'value' => '003820390000046'],
+                                        ['label' => 'RC', 'value' => '170243'],
                                     ],
                                 ],
                             ],
@@ -190,7 +191,7 @@ class InvoiceTemplateSeeder extends Seeder
                             ['type' => 'spacer', 'props' => ['height' => 0]],
                             [
                                 'type'  => 'signature',
-                                'props' => ['label' => 'Cachet & Signature', 'name' => 'RentFlow Car Rental'],
+                                'props' => ['label' => 'Cachet & Signature', 'name' => 'KAYGOMRCAR'],
                             ],
                         ],
                     ],
@@ -252,8 +253,12 @@ class InvoiceTemplateSeeder extends Seeder
                                     'title'   => 'Émetteur',
                                     'columns' => 1,
                                     'fields'  => [
-                                        ['label' => 'Société', 'value' => 'RentFlow Car Rental'],
-                                        ['label' => 'Tél.', 'value' => '+212 6 00 00 00 00'],
+                                        ['label' => 'Société', 'value' => 'KAYGOMRCAR'],
+                                        ['label' => 'Adresse', 'value' => 'DHAR LHMAM RUE 3 N 43, Tanger'],
+                                        ['label' => 'Téléphone', 'value' => '+212 660-180432'],
+                                        ['label' => 'Téléphone fixe', 'value' => '05 39 36 89 10'],
+                                        ['label' => 'ICE', 'value' => '003820390000046'],
+                                        ['label' => 'RC', 'value' => '170243'],
                                     ],
                                 ],
                             ],

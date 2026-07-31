@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\Payment;
 use App\Models\Reservation;
-use App\Models\Vehicle;
 use App\Models\VehicleMileageHistory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,7 +16,7 @@ class ReservationController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = Reservation::with(['client', 'vehicle', 'createdBy', 'payments'])
+        $query = Reservation::with(['client', 'secondDriver', 'vehicle', 'createdBy', 'payments'])
             ->when($request->filled('search'), function ($query) use ($request) {
                 $search = $request->string('search')->toString();
                 $query->whereHas('client', function ($q) use ($search) {
@@ -47,6 +46,7 @@ class ReservationController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $this->normalizeTimeFields($request);
         $validated = $request->validate($this->rules());
 
         // Vérification disponibilité véhicule
@@ -58,14 +58,17 @@ class ReservationController extends Controller
 
         // Inline client creation
         if (! empty($validated['new_client'])) {
-            $clientData = $validated['new_client'];
-            $clientData['password'] = $clientData['password'] ?? 'password';
-            $this->storeNewClientUploads($request, $clientData);
-            $client = Customer::create($clientData);
+            $client = $this->createInlineCustomer($request, $validated['new_client'], 'new_client');
             $validated['client_id'] = $client->id;
         }
 
-        unset($validated['new_client']);
+        // Deuxieme conducteur : client existant ou creation inline
+        if (! empty($validated['new_second_driver'])) {
+            $secondDriver = $this->createInlineCustomer($request, $validated['new_second_driver'], 'new_second_driver');
+            $validated['second_driver_id'] = $secondDriver->id;
+        }
+
+        unset($validated['new_client'], $validated['new_second_driver']);
 
         $depositMethod = $validated['deposit_payment_method'] ?? 'cash';
         unset($validated['deposit_payment_method']);
@@ -80,16 +83,16 @@ class ReservationController extends Controller
         if ($depositAmount > 0) {
             Payment::create([
                 'reservation_id' => $reservation->id,
-                'amount'         => $depositAmount,
-                'type'           => 'deposit',
-                'method'         => $depositMethod,
-                'paid_at'        => now()->toDateString(),
-                'notes'          => 'Acompte initial enregistre a la creation de la reservation.',
-                'created_by'     => $request->user()?->id,
+                'amount' => $depositAmount,
+                'type' => 'deposit',
+                'method' => $depositMethod,
+                'paid_at' => now()->toDateString(),
+                'notes' => 'Acompte initial enregistre a la creation de la reservation.',
+                'created_by' => $request->user()?->id,
             ]);
         }
 
-        $reservation->load(['client', 'vehicle', 'createdBy', 'payments']);
+        $reservation->load(['client', 'secondDriver', 'vehicle', 'createdBy', 'payments']);
 
         return response()->json([
             'message' => 'Reservation created successfully.',
@@ -99,42 +102,78 @@ class ReservationController extends Controller
 
     public function show(Reservation $reservation): JsonResponse
     {
-        $reservation->load(['client', 'vehicle', 'createdBy', 'payments']);
+        $reservation->load(['client', 'secondDriver', 'vehicle', 'createdBy', 'payments']);
 
         return response()->json($this->serialize($reservation));
     }
 
     public function update(Request $request, Reservation $reservation): JsonResponse
     {
+        $this->normalizeTimeFields($request);
         $validated = $request->validate($this->rules($reservation));
-        unset($validated['new_client'], $validated['deposit_payment_method']);
+
+        $depositMethod = $validated['deposit_payment_method'] ?? null;
+        $depositAmountWasProvided = array_key_exists('deposit_amount', $validated);
+
+        // Deuxieme conducteur cree a la volee lors d'une modification
+        if (! empty($validated['new_second_driver'])) {
+            $secondDriver = $this->createInlineCustomer($request, $validated['new_second_driver'], 'new_second_driver');
+            $validated['second_driver_id'] = $secondDriver->id;
+        }
+
+        unset($validated['new_client'], $validated['new_second_driver'], $validated['deposit_payment_method']);
 
         // Vérification disponibilité si les dates ou le véhicule changent
         $vehicleId = $validated['vehicle_id'] ?? $reservation->vehicle_id;
         $startDate = $validated['start_date'] ?? $reservation->start_date->toDateString();
-        $endDate   = $validated['end_date']   ?? $reservation->end_date->toDateString();
+        $endDate = $validated['end_date'] ?? $reservation->end_date->toDateString();
 
-        $datesOrVehicleChanged =
-            isset($validated['vehicle_id'], $validated['start_date'], $validated['end_date']);
+        $this->assertVehicleAvailable($vehicleId, $startDate, $endDate, $reservation->getKey());
 
-        if ($datesOrVehicleChanged) {
-            $this->assertVehicleAvailable($vehicleId, $startDate, $endDate, $reservation->id);
-        }
+        $validated['total_days'] = $this->calcDays($startDate, $endDate);
+        $validated['total_amount'] = $validated['total_days']
+            * (float) ($validated['price_per_day'] ?? $reservation->price_per_day);
 
-        if (isset($validated['start_date'], $validated['end_date'])) {
-            $validated['total_days'] = $this->calcDays($validated['start_date'], $validated['end_date']);
-        }
+        DB::transaction(function () use (
+            $reservation,
+            $validated,
+            $depositMethod,
+            $depositAmountWasProvided,
+            $request
+        ): void {
+            $reservation->update($validated);
 
-        if (isset($validated['price_per_day'])) {
-            $days = $validated['total_days'] ?? $reservation->total_days;
-            $validated['total_amount'] = $days * $validated['price_per_day'];
-        }
+            if (! $depositAmountWasProvided && $depositMethod === null) {
+                return;
+            }
 
-        $reservation->update($validated);
+            $depositPayment = $reservation->payments()
+                ->where('type', 'deposit')
+                ->oldest('id')
+                ->first();
+            $depositAmount = (float) ($validated['deposit_amount'] ?? $reservation->deposit_amount);
+
+            if ($depositPayment) {
+                $depositPayment->update(array_filter([
+                    'amount' => $depositAmountWasProvided ? $depositAmount : null,
+                    'method' => $depositMethod,
+                ], static fn ($value) => $value !== null));
+            } elseif ($depositAmount > 0) {
+                Payment::create([
+                    'reservation_id' => $reservation->id,
+                    'amount' => $depositAmount,
+                    'type' => 'deposit',
+                    'method' => $depositMethod ?? 'cash',
+                    'paid_at' => now()->toDateString(),
+                    'notes' => 'Acompte initial enregistre lors de la modification de la reservation.',
+                    'created_by' => $request->user()?->id,
+                ]);
+            }
+        });
 
         return response()->json([
             'message' => 'Reservation updated successfully.',
-            'reservation' => $this->serialize($reservation->fresh(['client', 'vehicle', 'createdBy', 'payments'])),
+            'reservation' => $this->serialize($reservation->fresh(['client', 'secondDriver', 'vehicle', 'createdBy', 'payments'])),
         ]);
     }
 
@@ -167,7 +206,7 @@ class ReservationController extends Controller
 
         return response()->json([
             'message' => 'Status updated.',
-            'reservation' => $this->serialize($reservation->fresh(['client', 'vehicle', 'createdBy'])),
+            'reservation' => $this->serialize($reservation->fresh(['client', 'secondDriver', 'vehicle', 'createdBy'])),
         ]);
     }
 
@@ -184,7 +223,7 @@ class ReservationController extends Controller
         if ($vehicle && (int) $validated['return_mileage_km'] < (int) $vehicle->current_mileage) {
             abort(response()->json([
                 'message' => 'Le kilometrage de retour ne peut pas etre inferieur au kilometrage actuel du vehicule ('
-                    . number_format((float) $vehicle->current_mileage, 0, ',', ' ') . ' km).',
+                    .number_format((float) $vehicle->current_mileage, 0, ',', ' ').' km).',
             ], 422));
         }
 
@@ -204,7 +243,7 @@ class ReservationController extends Controller
                     'new_mileage_km' => $returnMileage,
                     'distance_km' => $drivenMileage,
                     'source' => 'reservation_return',
-                    'notes' => 'Cloture reservation #' . $reservation->id,
+                    'notes' => 'Cloture reservation #'.$reservation->id,
                     'recorded_at' => now(),
                     'created_by' => $request->user()?->id,
                 ]);
@@ -219,8 +258,8 @@ class ReservationController extends Controller
 
             if (! empty($validated['return_notes'])) {
                 $existing = trim((string) $reservation->notes);
-                $line = '[Retour ' . now()->toDateString() . ' - ' . $returnMileage . ' km - ' . $drivenMileage . ' km parcourus] ' . $validated['return_notes'];
-                $update['notes'] = $existing === '' ? $line : $existing . "\n" . $line;
+                $line = '[Retour '.now()->toDateString().' - '.$returnMileage.' km - '.$drivenMileage.' km parcourus] '.$validated['return_notes'];
+                $update['notes'] = $existing === '' ? $line : $existing."\n".$line;
             }
 
             $reservation->update($update);
@@ -228,7 +267,7 @@ class ReservationController extends Controller
 
         return response()->json([
             'message' => 'Reservation cloturee avec succes.',
-            'reservation' => $this->serialize($reservation->fresh(['client', 'vehicle', 'createdBy', 'payments'])),
+            'reservation' => $this->serialize($reservation->fresh(['client', 'secondDriver', 'vehicle', 'createdBy', 'payments'])),
         ]);
     }
 
@@ -237,23 +276,10 @@ class ReservationController extends Controller
         return [
             'client_id' => ['nullable', 'integer', 'exists:customers,id'],
             'new_client' => ['nullable', 'array'],
-            'new_client.full_name' => ['required_with:new_client', 'string', 'max:255'],
-            'new_client.phone' => ['required_with:new_client', 'string', 'max:30'],
-            'new_client.email' => ['nullable', 'email', 'max:255', 'unique:customers,email'],
-            'new_client.address' => ['nullable', 'string'],
-            'new_client.city' => ['nullable', 'string', 'max:100'],
-            'new_client.nationality' => ['nullable', 'string', 'max:100'],
-            'new_client.cin' => ['nullable', 'string', 'max:20'],
-            'new_client.passport' => ['nullable', 'string', 'max:50'],
-            'new_client.driving_license_number' => ['nullable', 'string', 'max:50'],
-            'new_client.driving_license_issued_at' => ['nullable', 'date'],
-            'new_client.driving_license_expires_at' => ['nullable', 'date'],
-            'new_client.driving_license_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
-            'new_client.driving_license_back_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
-            'new_client.identity_document_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
-            'new_client.identity_document_back_scan' => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
-            'new_client.password' => ['nullable', 'string', 'min:8'],
-            'new_client.is_active' => ['nullable', 'boolean'],
+            ...$this->inlineCustomerRules('new_client'),
+            'second_driver_id' => ['nullable', 'integer', 'exists:customers,id'],
+            'new_second_driver' => ['nullable', 'array'],
+            ...$this->inlineCustomerRules('new_second_driver'),
             'vehicle_id' => ['required', 'integer', 'exists:vehicles,id'],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
@@ -273,6 +299,35 @@ class ReservationController extends Controller
     }
 
     /**
+     * Regles de validation d'un client cree a la volee, prefixees par la cle du payload
+     * (`new_client` pour le locataire, `new_second_driver` pour le deuxieme conducteur).
+     *
+     * @return array<string, array<int, mixed>>
+     */
+    private function inlineCustomerRules(string $key): array
+    {
+        return [
+            "{$key}.full_name" => ["required_with:{$key}", 'string', 'max:255'],
+            "{$key}.phone" => ["required_with:{$key}", 'string', 'max:30'],
+            "{$key}.email" => ['nullable', 'email', 'max:255', 'unique:customers,email'],
+            "{$key}.address" => ['nullable', 'string'],
+            "{$key}.city" => ['nullable', 'string', 'max:100'],
+            "{$key}.nationality" => ['nullable', 'string', 'max:100'],
+            "{$key}.cin" => ['nullable', 'string', 'max:20'],
+            "{$key}.passport" => ['nullable', 'string', 'max:50'],
+            "{$key}.driving_license_number" => ['nullable', 'string', 'max:50'],
+            "{$key}.driving_license_issued_at" => ['nullable', 'date'],
+            "{$key}.driving_license_expires_at" => ['nullable', 'date'],
+            "{$key}.driving_license_scan" => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
+            "{$key}.driving_license_back_scan" => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
+            "{$key}.identity_document_scan" => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
+            "{$key}.identity_document_back_scan" => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:4096'],
+            "{$key}.password" => ['nullable', 'string', 'min:8'],
+            "{$key}.is_active" => ['nullable', 'boolean'],
+        ];
+    }
+
+    /**
      * Vérifie que le véhicule n'a pas de réservation active sur la période demandée.
      * Les réservations annulées ne bloquent pas le véhicule.
      */
@@ -282,7 +337,7 @@ class ReservationController extends Controller
             ->whereNotIn('reservation_status', ['cancelled'])
             ->where('start_date', '<=', $end)
             ->where('end_date', '>=', $start)
-            ->when($excludeId, fn ($q) => $q->where('id', '!=', $excludeId))
+            ->when($excludeId !== null, fn ($q) => $q->whereKeyNot($excludeId))
             ->exists();
 
         if ($conflict) {
@@ -298,9 +353,45 @@ class ReservationController extends Controller
     }
 
     /**
+     * Les colonnes SQL TIME sont serialisees en HH:mm:ss, tandis que les champs
+     * HTML time envoient normalement HH:mm. Accepter les deux rend les mises a
+     * jour idempotentes, y compris lorsqu'un client API renvoie la valeur recue.
+     */
+    private function normalizeTimeFields(Request $request): void
+    {
+        $normalized = [];
+
+        foreach (['pickup_time', 'return_time'] as $field) {
+            $value = $request->input($field);
+            if (is_string($value) && preg_match('/^\d{2}:\d{2}:\d{2}$/', $value) === 1) {
+                $normalized[$field] = substr($value, 0, 5);
+            }
+        }
+
+        if ($normalized !== []) {
+            $request->merge($normalized);
+        }
+    }
+
+    /**
+     * Cree un client a la volee depuis le formulaire de reservation
+     * (utilise pour le client principal et pour le deuxieme conducteur).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function createInlineCustomer(Request $request, array $data, string $requestKey): Customer
+    {
+        $data['email'] = $data['email'] ?? null;
+        $data['password'] = $data['password'] ?? 'password';
+        $this->storeNewClientUploads($request, $data, $requestKey);
+
+        return Customer::create($data);
+    }
+
+    /**
      * @param  array<string, mixed>  $clientData
      */
-    private function storeNewClientUploads(Request $request, array &$clientData): void
+    private function storeNewClientUploads(Request $request, array &$clientData, string $requestKey = 'new_client'): void
     {
         $uploads = [
             'driving_license_scan' => [
@@ -322,9 +413,9 @@ class ReservationController extends Controller
         ];
 
         foreach ($uploads as $field => $config) {
-            if ($request->hasFile("new_client.{$field}")) {
+            if ($request->hasFile("{$requestKey}.{$field}")) {
                 $clientData[$config['path']] = $request
-                    ->file("new_client.{$field}")
+                    ->file("{$requestKey}.{$field}")
                     ?->store($config['folder'], 'public');
             }
 
@@ -334,67 +425,83 @@ class ReservationController extends Controller
 
     private function serialize(Reservation $r): array
     {
-        $payments      = $r->relationLoaded('payments') ? $r->payments : collect();
-        $totalPaid     = $payments->where('type', '!=', 'refund')->sum('amount');
+        $payments = $r->relationLoaded('payments') ? $r->payments : collect();
+        $totalPaid = $payments->where('type', '!=', 'refund')->sum('amount');
         $totalRefunded = $payments->where('type', 'refund')->sum('amount');
-        $netPaid       = $totalPaid - $totalRefunded;
-        $totalDue      = (float) $r->total_amount;
+        $netPaid = $totalPaid - $totalRefunded;
+        $totalDue = (float) $r->total_amount;
         $subcontractDailyCost = $r->vehicle?->is_subcontracted ? (float) ($r->vehicle->subcontract_daily_cost ?? 0) : 0.0;
         $subcontractTotalCost = $subcontractDailyCost * (int) $r->total_days;
         $estimatedProfit = (float) $r->total_amount - $subcontractTotalCost;
 
         return [
-            'id'                 => $r->id,
-            'client_id'          => $r->client_id,
-            'vehicle_id'         => $r->vehicle_id,
-            'start_date'         => $r->start_date?->toDateString(),
-            'end_date'           => $r->end_date?->toDateString(),
-            'pickup_time'        => $r->pickup_time,
-            'return_time'        => $r->return_time,
-            'pickup_location'    => $r->pickup_location,
-            'return_location'    => $r->return_location,
-            'start_mileage_km'   => $r->start_mileage_km,
-            'return_mileage_km'  => $r->return_mileage_km,
-            'driven_mileage_km'  => $r->driven_mileage_km,
-            'total_days'         => $r->total_days,
-            'price_per_day'      => $r->price_per_day,
-            'total_amount'       => $r->total_amount,
+            'id' => $r->id,
+            'client_id' => $r->client_id,
+            'second_driver_id' => $r->second_driver_id,
+            'vehicle_id' => $r->vehicle_id,
+            'start_date' => $r->start_date?->toDateString(),
+            'end_date' => $r->end_date?->toDateString(),
+            'pickup_time' => is_string($r->pickup_time) ? substr($r->pickup_time, 0, 5) : null,
+            'return_time' => is_string($r->return_time) ? substr($r->return_time, 0, 5) : null,
+            'pickup_location' => $r->pickup_location,
+            'return_location' => $r->return_location,
+            'start_mileage_km' => $r->start_mileage_km,
+            'return_mileage_km' => $r->return_mileage_km,
+            'driven_mileage_km' => $r->driven_mileage_km,
+            'total_days' => $r->total_days,
+            'price_per_day' => $r->price_per_day,
+            'total_amount' => $r->total_amount,
             'subcontract_daily_cost' => $subcontractDailyCost,
             'subcontract_total_cost' => round($subcontractTotalCost, 2),
-            'estimated_profit'   => round($estimatedProfit, 2),
-            'deposit_amount'     => $r->deposit_amount,
-            'guarantee_amount'   => $r->guarantee_amount,
+            'estimated_profit' => round($estimatedProfit, 2),
+            'deposit_amount' => $r->deposit_amount,
+            'deposit_payment_method' => $payments->firstWhere('type', 'deposit')?->method,
+            'guarantee_amount' => $r->guarantee_amount,
             'guarantee_payment_method' => $r->guarantee_payment_method,
-            'payment_status'     => $r->payment_status,
+            'payment_status' => $r->payment_status,
             'reservation_status' => $r->reservation_status,
-            'notes'              => $r->notes,
-            'created_by'         => $r->created_by,
-            'created_at'         => $r->created_at?->toISOString(),
-            'updated_at'         => $r->updated_at?->toISOString(),
-            'payments_summary'   => [
-                'total_paid'     => round($totalPaid, 2),
+            'notes' => $r->notes,
+            'created_by' => $r->created_by,
+            'created_at' => $r->created_at?->toISOString(),
+            'updated_at' => $r->updated_at?->toISOString(),
+            'payments_summary' => [
+                'total_paid' => round($totalPaid, 2),
                 'total_refunded' => round($totalRefunded, 2),
-                'net_paid'       => round($netPaid, 2),
-                'remaining'      => round(max(0, $totalDue - $netPaid), 2),
-                'count'          => $payments->count(),
+                'net_paid' => round($netPaid, 2),
+                'remaining' => round(max(0, $totalDue - $netPaid), 2),
+                'count' => $payments->count(),
             ],
             'client' => $r->client ? [
-                'id'        => $r->client->id,
+                'id' => $r->client->id,
                 'full_name' => $r->client->full_name,
-                'phone'     => $r->client->phone,
-                'email'     => $r->client->email,
-                'cin'       => $r->client->cin,
+                'phone' => $r->client->phone,
+                'email' => $r->client->email,
+                'cin' => $r->client->cin,
+            ] : null,
+            'second_driver' => $r->secondDriver ? [
+                'id' => $r->secondDriver->id,
+                'full_name' => $r->secondDriver->full_name,
+                'phone' => $r->secondDriver->phone,
+                'email' => $r->secondDriver->email,
+                'address' => $r->secondDriver->address,
+                'city' => $r->secondDriver->city,
+                'nationality' => $r->secondDriver->nationality,
+                'cin' => $r->secondDriver->cin,
+                'passport' => $r->secondDriver->passport,
+                'driving_license_number' => $r->secondDriver->driving_license_number,
+                'driving_license_issued_at' => $r->secondDriver->driving_license_issued_at?->toDateString(),
+                'driving_license_expires_at' => $r->secondDriver->driving_license_expires_at?->toDateString(),
             ] : null,
             'vehicle' => $r->vehicle ? [
-                'id'                  => $r->vehicle->id,
+                'id' => $r->vehicle->id,
                 'registration_number' => $r->vehicle->registration_number,
-                'brand'               => $r->vehicle->brand,
-                'model'               => $r->vehicle->model,
-                'year'                => $r->vehicle->year,
-                'color'               => $r->vehicle->color,
-                'current_mileage'     => $r->vehicle->current_mileage,
-                'daily_rental_price'  => $r->vehicle->daily_rental_price,
-                'is_subcontracted'    => $r->vehicle->is_subcontracted,
+                'brand' => $r->vehicle->brand,
+                'model' => $r->vehicle->model,
+                'year' => $r->vehicle->year,
+                'color' => $r->vehicle->color,
+                'current_mileage' => $r->vehicle->current_mileage,
+                'daily_rental_price' => $r->vehicle->daily_rental_price,
+                'is_subcontracted' => $r->vehicle->is_subcontracted,
                 'subcontract_start_date' => $r->vehicle->subcontract_start_date?->toDateString(),
                 'subcontract_end_date' => $r->vehicle->subcontract_end_date?->toDateString(),
                 'subcontract_daily_cost' => $r->vehicle->subcontract_daily_cost,

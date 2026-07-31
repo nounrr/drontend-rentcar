@@ -166,7 +166,7 @@ class CustomerController extends Controller
         return $request->validate([
             'full_name' => ['required', 'string', 'max:255'],
             'phone' => ['required', 'regex:'.self::PHONE_REGEX],
-            'email' => ['required', 'string', 'email', 'max:255', Rule::unique('customers', 'email')->ignore($customerId)],
+            'email' => ['nullable', 'string', 'email', 'max:255', Rule::unique('customers', 'email')->ignore($customerId)],
             'address' => ['required', 'string'],
             'city' => ['required', 'string', 'max:255'],
             'nationality' => ['required', 'string', 'max:255'],
